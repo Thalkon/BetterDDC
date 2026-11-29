@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace BetterDDC.Native;
 
-internal static class NativeMethods
+public static class NativeMethods
 {
     // --- VCP Codes (MCCS Standard) ---
     public const byte VCP_BRIGHTNESS = 0x10;
