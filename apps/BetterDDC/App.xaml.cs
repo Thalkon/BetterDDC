@@ -54,14 +54,19 @@ public partial class App : System.Windows.Application
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
     {
-        Dispatcher.BeginInvoke(() => _monitorService?.RefreshMonitors());
+        if (_monitorService != null)
+            _ = Dispatcher.InvokeAsync(async () => await _monitorService.RefreshMonitorsAsync());
     }
 
     private void SetupTrayIcon()
     {
         var menu = new ContextMenuStrip();
         menu.Items.Add("Aç (BetterDDC)", null, (_, _) => ToggleFlyout());
-        menu.Items.Add("Monitörleri Yenile", null, (_, _) => _monitorService?.RefreshMonitors());
+        menu.Items.Add("Monitörleri Yenile", null, (_, _) =>
+        {
+            if (_monitorService != null)
+                _ = _monitorService.RefreshMonitorsAsync();
+        });
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Çıkış", null, (_, _) => Shutdown());
 

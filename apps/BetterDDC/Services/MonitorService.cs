@@ -2,22 +2,28 @@ using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Management;
 using System.Runtime.InteropServices;
+using System.Text;
 using BetterDDC.Models;
 using BetterDDC.Native;
 
 namespace BetterDDC.Services;
 
 /// <summary>
-/// ClickMonitorDDC-inspired DDC/CI + WMI monitor engine with coalesced async writes
-/// so UI sliders and rapid hotkey presses never stall the monitor I2C bus.
+/// ClickMonitorDDC-inspired DDC/CI + WMI monitor engine with:
+/// - Retry-backed VCP probing (eliminates dropped 0x62 Audio Volume reads on I2C)
+/// - Zero-polling SemaphoreSlim coalesced write queue for instant slider/hotkey response
+/// - Background probing & live hardware value sync
 /// </summary>
 public sealed class MonitorService : IDisposable
 {
     private readonly GammaService _gammaService;
     private readonly ConcurrentDictionary<(string MonitorId, byte VcpCode), uint> _pendingWrites = new();
+    private readonly ConcurrentDictionary<string, IntPtr> _handleMap = new();
+    private readonly SemaphoreSlim _writeSignal = new(0);
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _writerTask;
     private readonly object _refreshLock = new();
+    private long _lastWriteTicks;
 
     public ObservableCollection<MonitorItem> Monitors { get; } = new();
 
@@ -28,6 +34,73 @@ public sealed class MonitorService : IDisposable
     }
 
     public void RefreshMonitors()
+    {
+        var discovered = DiscoverAndProbeMonitors();
+        ApplyDiscoveredMonitors(discovered);
+    }
+
+    public async Task RefreshMonitorsAsync()
+    {
+        var discovered = await Task.Run(DiscoverAndProbeMonitors);
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher != null && !dispatcher.CheckAccess())
+        {
+            await dispatcher.InvokeAsync(() => ApplyDiscoveredMonitors(discovered));
+        }
+        else
+        {
+            ApplyDiscoveredMonitors(discovered);
+        }
+    }
+
+    /// <summary>
+    /// Reads current hardware values from monitors in the background (e.g. when Flyout opens)
+    /// so physical OSD button changes are reflected accurately without blocking UI.
+    /// </summary>
+    public async Task SyncLiveValuesAsync()
+    {
+        // Skip if a write happened in the last 400ms so we don't overwrite user's active drag
+        if (Environment.TickCount64 - Interlocked.Read(ref _lastWriteTicks) < 400 || !_pendingWrites.IsEmpty)
+            return;
+
+        var snapshot = Monitors.ToList();
+        await Task.Run(() =>
+        {
+            foreach (var m in snapshot)
+            {
+                if (m.IsInternal || m.PhysicalHandle == IntPtr.Zero) continue;
+
+                if (m.SupportsDdcBrightness && TryGetVcpFeature(m.PhysicalHandle, NativeMethods.VCP_BRIGHTNESS, out uint curB, out uint maxB, retries: 1) && maxB > 0)
+                {
+                    int pct = (int)Math.Round(curB * 100.0 / maxB);
+                    if (m.UnifiedBrightness >= 0 && m.UnifiedBrightness != pct)
+                    {
+                        System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => m.UnifiedBrightness = pct);
+                    }
+                }
+
+                if (m.SupportsDdcVolume && TryGetVcpFeature(m.PhysicalHandle, NativeMethods.VCP_AUDIO_VOLUME, out uint curV, out uint maxV, retries: 1) && maxV > 0)
+                {
+                    int pct = (int)Math.Round(curV * 100.0 / maxV);
+                    if (m.Volume != pct)
+                    {
+                        System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => m.Volume = pct);
+                    }
+                }
+
+                if (m.SupportsDdcMute && TryGetVcpFeature(m.PhysicalHandle, NativeMethods.VCP_AUDIO_MUTE, out uint curM, out _, retries: 1))
+                {
+                    bool muted = curM == NativeMethods.VCP_MUTE_ON;
+                    if (m.IsMuted != muted)
+                    {
+                        System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => m.IsMuted = muted);
+                    }
+                }
+            }
+        });
+    }
+
+    private List<MonitorItem> DiscoverAndProbeMonitors()
     {
         var discovered = new List<MonitorItem>();
 
@@ -86,17 +159,25 @@ public sealed class MonitorService : IDisposable
                 return true;
             }, IntPtr.Zero);
 
-        // Try WMI fallback for internal laptop panels where DDC/CI is not used
         ProbeWmiInternalBrightness(discovered);
+        return discovered;
+    }
 
+    private void ApplyDiscoveredMonitors(List<MonitorItem> discovered)
+    {
         lock (_refreshLock)
         {
+            _handleMap.Clear();
             foreach (var old in Monitors)
                 old.Dispose();
 
             Monitors.Clear();
             foreach (var m in discovered)
+            {
                 Monitors.Add(m);
+                if (m.PhysicalHandle != IntPtr.Zero)
+                    _handleMap[m.Id] = m.PhysicalHandle;
+            }
         }
 
         UpdateActiveTargetMonitor();
@@ -104,10 +185,9 @@ public sealed class MonitorService : IDisposable
 
     public MonitorItem? GetActiveTargetMonitor()
     {
-        // Prefer monitor under foreground window; fallback to cursor monitor; fallback to primary.
         IntPtr fg = NativeMethods.GetForegroundWindow();
         IntPtr hMon = fg != IntPtr.Zero
-            ? NativeMethods.MonitorFromWindow(fg, 2 /* MONITOR_DEFAULTTONEAREST */)
+            ? NativeMethods.MonitorFromWindow(fg, 2)
             : IntPtr.Zero;
 
         if (hMon == IntPtr.Zero && NativeMethods.GetCursorPos(out var pt))
@@ -205,7 +285,6 @@ public sealed class MonitorService : IDisposable
         }
         else if (monitor.SupportsDdcVolume && monitor.PhysicalHandle != IntPtr.Zero)
         {
-            // Fallback for monitors without VCP 0x8D: set volume to 0 or restore previous
             uint raw = monitor.IsMuted ? 0 : (uint)Math.Round(monitor.Volume / 100.0 * monitor.MaxVolume);
             EnqueueDdcWrite(monitor.Id, NativeMethods.VCP_AUDIO_VOLUME, raw);
         }
@@ -223,7 +302,10 @@ public sealed class MonitorService : IDisposable
 
     private void EnqueueDdcWrite(string monitorId, byte vcpCode, uint value)
     {
+        Interlocked.Exchange(ref _lastWriteTicks, Environment.TickCount64);
         _pendingWrites[(monitorId, vcpCode)] = value;
+        if (_writeSignal.CurrentCount == 0)
+            _writeSignal.Release();
     }
 
     private async Task ProcessWriteQueueAsync(CancellationToken ct)
@@ -232,26 +314,21 @@ public sealed class MonitorService : IDisposable
         {
             try
             {
-                if (!_pendingWrites.IsEmpty)
+                await _writeSignal.WaitAsync(ct);
+
+                while (!_pendingWrites.IsEmpty && !ct.IsCancellationRequested)
                 {
                     var keys = _pendingWrites.Keys.ToList();
                     foreach (var key in keys)
                     {
-                        if (_pendingWrites.TryRemove(key, out uint val))
+                        if (_pendingWrites.TryRemove(key, out uint val) &&
+                            _handleMap.TryGetValue(key.MonitorId, out IntPtr handle) &&
+                            handle != IntPtr.Zero)
                         {
-                            var monitor = Monitors.FirstOrDefault(m => m.Id == key.MonitorId);
-                            if (monitor != null && monitor.PhysicalHandle != IntPtr.Zero)
-                            {
-                                NativeMethods.SetVCPFeature(monitor.PhysicalHandle, key.VcpCode, val);
-                                // Respect monitor I2C bus timing (~25ms)
-                                await Task.Delay(25, ct);
-                            }
+                            NativeMethods.SetVCPFeature(handle, key.VcpCode, val);
+                            await Task.Delay(18, ct);
                         }
                     }
-                }
-                else
-                {
-                    await Task.Delay(20, ct);
                 }
             }
             catch (OperationCanceledException)
@@ -269,36 +346,78 @@ public sealed class MonitorService : IDisposable
     {
         if (item.PhysicalHandle == IntPtr.Zero) return;
 
+        // Read MCCS capabilities string if available to know if audio (0x62) is declared
+        string? caps = TryGetCapabilitiesString(item.PhysicalHandle);
+        bool capsDeclaresVolume = caps != null && (caps.Contains(" 62") || caps.Contains("(62"));
+
         // Brightness (0x10)
-        if (NativeMethods.GetVCPFeatureAndVCPFeatureReply(item.PhysicalHandle, NativeMethods.VCP_BRIGHTNESS, out _, out uint curB, out uint maxB) && maxB > 0)
+        if (TryGetVcpFeature(item.PhysicalHandle, NativeMethods.VCP_BRIGHTNESS, out uint curB, out uint maxB) && maxB > 0)
         {
             item.SupportsDdcBrightness = true;
             item.MaxBrightness = maxB;
             item.UnifiedBrightness = (int)Math.Round(curB * 100.0 / maxB);
         }
 
+        Thread.Sleep(10);
+
         // Contrast (0x12)
-        if (NativeMethods.GetVCPFeatureAndVCPFeatureReply(item.PhysicalHandle, NativeMethods.VCP_CONTRAST, out _, out uint curC, out uint maxC) && maxC > 0)
+        if (TryGetVcpFeature(item.PhysicalHandle, NativeMethods.VCP_CONTRAST, out uint curC, out uint maxC) && maxC > 0)
         {
             item.SupportsDdcContrast = true;
             item.MaxContrast = maxC;
             item.Contrast = (int)Math.Round(curC * 100.0 / maxC);
         }
 
-        // Audio Volume (0x62)
-        if (NativeMethods.GetVCPFeatureAndVCPFeatureReply(item.PhysicalHandle, NativeMethods.VCP_AUDIO_VOLUME, out _, out uint curV, out uint maxV) && maxV > 0)
+        Thread.Sleep(10);
+
+        // Audio Volume (0x62) - retry more patiently if declared in MCCS capabilities
+        int audioRetries = capsDeclaresVolume ? 4 : 3;
+        if (TryGetVcpFeature(item.PhysicalHandle, NativeMethods.VCP_AUDIO_VOLUME, out uint curV, out uint maxV, audioRetries) && maxV > 0)
         {
             item.SupportsDdcVolume = true;
             item.MaxVolume = maxV;
             item.Volume = (int)Math.Round(curV * 100.0 / maxV);
         }
 
+        Thread.Sleep(10);
+
         // Audio Mute (0x8D)
-        if (NativeMethods.GetVCPFeatureAndVCPFeatureReply(item.PhysicalHandle, NativeMethods.VCP_AUDIO_MUTE, out _, out uint curM, out _))
+        if (TryGetVcpFeature(item.PhysicalHandle, NativeMethods.VCP_AUDIO_MUTE, out uint curM, out _))
         {
             item.SupportsDdcMute = true;
             item.IsMuted = curM == NativeMethods.VCP_MUTE_ON;
         }
+    }
+
+    private static bool TryGetVcpFeature(IntPtr handle, byte vcpCode, out uint currentValue, out uint maxValue, int retries = 3)
+    {
+        for (int attempt = 0; attempt < retries; attempt++)
+        {
+            if (NativeMethods.GetVCPFeatureAndVCPFeatureReply(handle, vcpCode, out _, out currentValue, out maxValue))
+                return true;
+
+            if (attempt + 1 < retries)
+                Thread.Sleep(15);
+        }
+
+        currentValue = 0;
+        maxValue = 0;
+        return false;
+    }
+
+    private static string? TryGetCapabilitiesString(IntPtr handle)
+    {
+        try
+        {
+            if (!NativeMethods.GetCapabilitiesStringLength(handle, out uint len) || len == 0 || len > 4096)
+                return null;
+
+            var buf = new byte[len];
+            if (NativeMethods.CapabilitiesRequestAndCapabilitiesReply(handle, buf, len))
+                return Encoding.ASCII.GetString(buf).TrimEnd('\0');
+        }
+        catch { }
+        return null;
     }
 
     private static void ProbeWmiInternalBrightness(List<MonitorItem> monitors)
@@ -318,10 +437,7 @@ public sealed class MonitorService : IDisposable
                 break;
             }
         }
-        catch
-        {
-            // Desktop PCs without internal panel do not expose WmiMonitorBrightness
-        }
+        catch { }
     }
 
     private static void SetWmiBrightness(byte level)
@@ -335,10 +451,7 @@ public sealed class MonitorService : IDisposable
                 break;
             }
         }
-        catch
-        {
-            // Ignore if unavailable
-        }
+        catch { }
     }
 
     private static string GetFriendlyMonitorName(string deviceName)
@@ -360,8 +473,10 @@ public sealed class MonitorService : IDisposable
     public void Dispose()
     {
         _cts.Cancel();
+        try { _writeSignal.Release(); } catch { }
         try { _writerTask.Wait(300); } catch { }
         _cts.Dispose();
+        _writeSignal.Dispose();
         foreach (var m in Monitors)
             m.Dispose();
     }

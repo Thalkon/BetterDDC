@@ -36,6 +36,7 @@ public partial class TrayFlyoutWindow : Window
     public void ShowNearTray()
     {
         _monitorService.UpdateActiveTargetMonitor();
+        _ = _monitorService.SyncLiveValuesAsync();
         SyncSettingsToUi();
         UpdateLayout();
 
@@ -126,9 +127,9 @@ public partial class TrayFlyoutWindow : Window
         SettingsService.Save(_settings);
     }
 
-    private void RefreshButton_Click(object sender, RoutedEventArgs e)
+    private async void RefreshButton_Click(object sender, RoutedEventArgs e)
     {
-        _monitorService.RefreshMonitors();
+        await _monitorService.RefreshMonitorsAsync();
     }
 
     private void ExitButton_Click(object sender, RoutedEventArgs e)
