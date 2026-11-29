@@ -20,7 +20,7 @@ public sealed class MonitorItem : INotifyPropertyChanged, IDisposable
     public IntPtr PhysicalHandle { get; set; }
     public NativeMethods.RECT Bounds { get; init; }
     public bool IsPrimary { get; init; }
-    public bool IsInternal { get; init; }
+    public bool IsInternal { get; set; }
 
     public bool SupportsDdcBrightness { get; set; }
     public bool SupportsDdcContrast { get; set; }
