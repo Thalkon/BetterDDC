@@ -17,6 +17,7 @@ namespace BetterDDC.Services;
 public sealed class MonitorService : IDisposable
 {
     private readonly GammaService _gammaService;
+    private readonly AppSettings _settings;
     private readonly ConcurrentDictionary<(string MonitorId, byte VcpCode), uint> _pendingWrites = new();
     private readonly ConcurrentDictionary<string, IntPtr> _handleMap = new();
     private readonly SemaphoreSlim _writeSignal = new(0);
@@ -27,9 +28,10 @@ public sealed class MonitorService : IDisposable
 
     public ObservableCollection<MonitorItem> Monitors { get; } = new();
 
-    public MonitorService(GammaService gammaService)
+    public MonitorService(GammaService gammaService, AppSettings settings)
     {
         _gammaService = gammaService;
+        _settings = settings;
         _writerTask = Task.Run(() => ProcessWriteQueueAsync(_cts.Token));
     }
 
@@ -81,7 +83,10 @@ public sealed class MonitorService : IDisposable
 
                 if (m.SupportsDdcVolume && TryGetVcpFeature(m.PhysicalHandle, NativeMethods.VCP_AUDIO_VOLUME, out uint curV, out uint maxV, retries: 1) && maxV > 0)
                 {
-                    int pct = (int)Math.Round(curV * 100.0 / maxV);
+                    uint effectiveMax = (_settings.FixVolumeScale100 && maxV == 255) ? 100u : maxV;
+                    m.RawMaxVolume = maxV;
+                    m.MaxVolume = effectiveMax;
+                    int pct = Math.Clamp((int)Math.Round(curV * 100.0 / effectiveMax), 0, 100);
                     if (m.Volume != pct)
                     {
                         System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => m.Volume = pct);
@@ -342,7 +347,7 @@ public sealed class MonitorService : IDisposable
         }
     }
 
-    private static void ProbeMonitorCapabilities(MonitorItem item)
+    private void ProbeMonitorCapabilities(MonitorItem item)
     {
         if (item.PhysicalHandle == IntPtr.Zero) return;
 
@@ -375,8 +380,9 @@ public sealed class MonitorService : IDisposable
         if (TryGetVcpFeature(item.PhysicalHandle, NativeMethods.VCP_AUDIO_VOLUME, out uint curV, out uint maxV, audioRetries) && maxV > 0)
         {
             item.SupportsDdcVolume = true;
-            item.MaxVolume = maxV;
-            item.Volume = (int)Math.Round(curV * 100.0 / maxV);
+            item.RawMaxVolume = maxV;
+            item.MaxVolume = (_settings.FixVolumeScale100 && maxV == 255) ? 100u : maxV;
+            item.Volume = Math.Clamp((int)Math.Round(curV * 100.0 / item.MaxVolume), 0, 100);
         }
 
         Thread.Sleep(10);

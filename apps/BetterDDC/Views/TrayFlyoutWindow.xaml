@@ -276,6 +276,14 @@
                               Checked="SettingsCheck_Changed"
                               Unchecked="SettingsCheck_Changed"/>
 
+                    <CheckBox x:Name="FixVolumeScaleCheck"
+                              Content="Ses ölçeğini 0-100 sabitle (Monitör OSD senkronu)"
+                              Foreground="#E5E7EB"
+                              FontSize="11.5"
+                              Margin="0,0,0,6"
+                              Checked="SettingsCheck_Changed"
+                              Unchecked="SettingsCheck_Changed"/>
+
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>

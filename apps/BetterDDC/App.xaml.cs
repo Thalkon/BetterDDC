@@ -32,7 +32,7 @@ public partial class App : System.Windows.Application
 
         _settings = SettingsService.Load();
         _gammaService = new GammaService();
-        _monitorService = new MonitorService(_gammaService);
+        _monitorService = new MonitorService(_gammaService, _settings);
         _monitorService.RefreshMonitors();
 
         _osdWindow = new OsdWindow();

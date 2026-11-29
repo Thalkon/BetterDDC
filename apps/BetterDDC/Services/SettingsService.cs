@@ -8,6 +8,7 @@ public sealed class AppSettings
     public bool InterceptMediaVolumeKeys { get; set; } = true;
     public bool SyncBrightnessAcrossMonitors { get; set; } = false;
     public bool ShowOsd { get; set; } = true;
+    public bool FixVolumeScale100 { get; set; } = true;
     public int StepSize { get; set; } = 5;
 }
 

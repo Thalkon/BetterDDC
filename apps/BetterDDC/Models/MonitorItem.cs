@@ -30,6 +30,7 @@ public sealed class MonitorItem : INotifyPropertyChanged, IDisposable
     public uint MaxBrightness { get; set; } = 100;
     public uint MaxContrast { get; set; } = 100;
     public uint MaxVolume { get; set; } = 100;
+    public uint RawMaxVolume { get; set; } = 100;
 
     public string ConnectionBadge => IsInternal
         ? "WMI Dahili"

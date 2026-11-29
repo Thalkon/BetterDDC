@@ -52,6 +52,7 @@ public partial class TrayFlyoutWindow : Window
     {
         _isInitializing = true;
         InterceptMediaCheck.IsChecked = _settings.InterceptMediaVolumeKeys;
+        FixVolumeScaleCheck.IsChecked = _settings.FixVolumeScale100;
         SyncMonitorsCheck.IsChecked = _settings.SyncBrightnessAcrossMonitors;
         ShowOsdCheck.IsChecked = _settings.ShowOsd;
         _isInitializing = false;
@@ -121,10 +122,15 @@ public partial class TrayFlyoutWindow : Window
     private void SettingsCheck_Changed(object sender, RoutedEventArgs e)
     {
         if (_isInitializing) return;
+        bool scaleChanged = _settings.FixVolumeScale100 != (FixVolumeScaleCheck.IsChecked == true);
         _settings.InterceptMediaVolumeKeys = InterceptMediaCheck.IsChecked == true;
+        _settings.FixVolumeScale100 = FixVolumeScaleCheck.IsChecked == true;
         _settings.SyncBrightnessAcrossMonitors = SyncMonitorsCheck.IsChecked == true;
         _settings.ShowOsd = ShowOsdCheck.IsChecked == true;
         SettingsService.Save(_settings);
+
+        if (scaleChanged)
+            _ = _monitorService.SyncLiveValuesAsync();
     }
 
     private async void RefreshButton_Click(object sender, RoutedEventArgs e)
