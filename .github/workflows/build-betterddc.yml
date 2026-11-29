@@ -1,0 +1,36 @@
+name: Build BetterDDC (Windows 11 x64 Standalone EXE)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'apps/BetterDDC/**'
+      - '.github/workflows/build-betterddc.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build BetterDDC Single-File Executable
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish Single-File Standalone Executable
+        shell: cmd
+        run: |
+          cd apps\BetterDDC
+          dotnet publish -c Release -r win-x64 --self-contained true /p:PublishSingleFile=true /p:IncludeNativeLibrariesForSelfExtract=true /p:EnableCompressionInSingleFile=true -o "%GITHUB_WORKSPACE%\dist-betterddc"
+
+      - name: Upload BetterDDC Binary Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BetterDDC-Windows11-x64
+          path: dist-betterddc/
+          retention-days: 14
