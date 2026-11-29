@@ -276,6 +276,14 @@
                               Checked="SettingsCheck_Changed"
                               Unchecked="SettingsCheck_Changed"/>
 
+                    <CheckBox x:Name="InterceptBrightnessCheck"
+                              Content="Klavye parlaklık tuşlarını yakala (MX Keys F1/F2)"
+                              Foreground="#E5E7EB"
+                              FontSize="11.5"
+                              Margin="0,0,0,6"
+                              Checked="SettingsCheck_Changed"
+                              Unchecked="SettingsCheck_Changed"/>
+
                     <CheckBox x:Name="FixVolumeScaleCheck"
                               Content="Ses ölçeğini 0-100 sabitle (Monitör OSD senkronu)"
                               Foreground="#E5E7EB"
@@ -304,7 +312,7 @@
                                   Unchecked="SettingsCheck_Changed"/>
                     </Grid>
 
-                    <TextBlock Text="Kısayollar: Ctrl+Alt+↑/↓ Parlaklık  •  Ctrl+Alt+←/→ Monitör Sesi  •  Ctrl+Alt+M Sessiz"
+                    <TextBlock Text="Kısayollar: MX Keys F1/F2 veya Ctrl+Alt+↑/↓ Parlaklık  •  Ctrl+Alt+←/→ Ses  •  Ctrl+Alt+M Sessiz"
                                FontSize="10"
                                Foreground="#9CA3AF"
                                Margin="0,8,0,0"

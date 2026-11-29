@@ -204,4 +204,69 @@ public static class NativeMethods
     // --- dwmapi.dll (Windows 11 Fluent Backdrop) ---
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    // --- Raw Input & HID (Logitech MX Keys / Consumer Control Brightness Keys) ---
+    public const int WM_INPUT = 0x00FF;
+    public const uint RIDEV_INPUTSINK = 0x00000100;
+    public const uint RID_INPUT = 0x10000003;
+    public const uint RIDI_PREPARSEDDATA = 0x20000005;
+    public const uint RIM_TYPEHID = 2;
+    public const ushort HID_USAGE_PAGE_CONSUMER = 0x0C;
+    public const ushort HID_USAGE_CONSUMER_CONTROL = 0x01;
+    public const ushort HID_USAGE_BRIGHTNESS_UP = 0x006F;
+    public const ushort HID_USAGE_BRIGHTNESS_DOWN = 0x0070;
+    public const int HIDP_INPUT = 0;
+    public const int HIDP_STATUS_SUCCESS = 0x00110000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RAWINPUTDEVICE
+    {
+        public ushort usUsagePage;
+        public ushort usUsage;
+        public uint dwFlags;
+        public IntPtr hwndTarget;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RAWINPUTHEADER
+    {
+        public uint dwType;
+        public uint dwSize;
+        public IntPtr hDevice;
+        public IntPtr wParam;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RAWHID
+    {
+        public uint dwSizeHid;
+        public uint dwCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RAWINPUTHID
+    {
+        public RAWINPUTHEADER header;
+        public RAWHID hid;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] pRawInputDevices, uint uiNumDevices, uint cbSize);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern uint GetRawInputData(IntPtr hRawInput, uint uiCommand, IntPtr pData, ref uint pcbSize, uint cbSizeHeader);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern uint GetRawInputDeviceInfo(IntPtr hDevice, uint uiCommand, IntPtr pData, ref uint pcbSize);
+
+    [DllImport("hid.dll")]
+    public static extern int HidP_GetUsages(
+        int ReportType,
+        ushort UsagePage,
+        ushort LinkCollection,
+        [Out] ushort[] UsageList,
+        ref uint UsageLength,
+        IntPtr PreparsedData,
+        [In] byte[] Report,
+        uint ReportLength);
 }

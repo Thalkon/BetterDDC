@@ -6,6 +6,7 @@ namespace BetterDDC.Services;
 public sealed class AppSettings
 {
     public bool InterceptMediaVolumeKeys { get; set; } = true;
+    public bool InterceptBrightnessKeys { get; set; } = true;
     public bool SyncBrightnessAcrossMonitors { get; set; } = false;
     public bool ShowOsd { get; set; } = true;
     public bool FixVolumeScale100 { get; set; } = true;

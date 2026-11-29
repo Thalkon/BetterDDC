@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using BetterDDC.Models;
 using BetterDDC.Native;
@@ -15,8 +16,10 @@ public enum OsdKind
 public sealed record OsdNotification(MonitorItem Monitor, OsdKind Kind, int Value, bool IsMuted = false);
 
 /// <summary>
-/// Intercepts global media volume keys (WH_KEYBOARD_LL) and Ctrl+Alt+Arrow hotkeys
-/// to drive hardware DDC/CI monitor volume and brightness directly.
+/// Intercepts:
+/// 1. Global media volume keys (WH_KEYBOARD_LL) -> DDC/CI Volume/Mute
+/// 2. HID Consumer Control Brightness Up/Down (WM_INPUT / Raw Input, e.g. Logitech MX Keys F1/F2) -> DDC/CI + Gamma Brightness
+/// 3. Global Ctrl+Alt+Arrow hotkeys
 /// </summary>
 public sealed class HotkeyService : IDisposable
 {
@@ -29,8 +32,10 @@ public sealed class HotkeyService : IDisposable
     private readonly MonitorService _monitorService;
     private readonly AppSettings _settings;
     private readonly NativeMethods.LowLevelKeyboardProc _hookProc;
+    private readonly Dictionary<IntPtr, IntPtr> _preparsedCache = new();
     private IntPtr _hookId = IntPtr.Zero;
     private HwndSource? _hwndSource;
+    private long _lastHidBrightnessTicks;
 
     public event Action<OsdNotification>? OsdTriggered;
 
@@ -43,7 +48,7 @@ public sealed class HotkeyService : IDisposable
 
     public void Start()
     {
-        // 1. Install Low-Level Keyboard Hook for Media Keys (Volume Up/Down/Mute)
+        // 1. Low-Level Keyboard Hook for Media Volume Keys
         using var curProcess = Process.GetCurrentProcess();
         using var curModule = curProcess.MainModule!;
         _hookId = NativeMethods.SetWindowsHookEx(
@@ -52,7 +57,7 @@ public sealed class HotkeyService : IDisposable
             NativeMethods.GetModuleHandle(curModule.ModuleName),
             0);
 
-        // 2. Hidden message-only window for RegisterHotKey (Ctrl+Alt+Arrows)
+        // 2. Hidden message-only window for RegisterHotKey + WM_INPUT (Raw Input)
         var parameters = new HwndSourceParameters("BetterDDC_HotkeySink")
         {
             Width = 0,
@@ -65,6 +70,21 @@ public sealed class HotkeyService : IDisposable
         _hwndSource.AddHook(WndProc);
 
         IntPtr hwnd = _hwndSource.Handle;
+
+        // Register Raw Input for HID Consumer Control (Logitech MX Keys F1/F2 brightness keys)
+        var rid = new[]
+        {
+            new NativeMethods.RAWINPUTDEVICE
+            {
+                usUsagePage = NativeMethods.HID_USAGE_PAGE_CONSUMER,
+                usUsage = NativeMethods.HID_USAGE_CONSUMER_CONTROL,
+                dwFlags = NativeMethods.RIDEV_INPUTSINK,
+                hwndTarget = hwnd
+            }
+        };
+        NativeMethods.RegisterRawInputDevices(rid, (uint)rid.Length, (uint)Marshal.SizeOf<NativeMethods.RAWINPUTDEVICE>());
+
+        // Register Ctrl+Alt+Arrow fallback hotkeys
         uint mods = NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT;
         NativeMethods.RegisterHotKey(hwnd, HOTKEY_BRIGHTNESS_UP, mods, NativeMethods.VK_UP);
         NativeMethods.RegisterHotKey(hwnd, HOTKEY_BRIGHTNESS_DOWN, mods, NativeMethods.VK_DOWN);
@@ -79,7 +99,7 @@ public sealed class HotkeyService : IDisposable
         {
             if (_settings.InterceptMediaVolumeKeys)
             {
-                var kb = System.Runtime.InteropServices.Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
+                var kb = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
                 int vk = (int)kb.vkCode;
 
                 if (vk is NativeMethods.VK_VOLUME_UP or NativeMethods.VK_VOLUME_DOWN or NativeMethods.VK_VOLUME_MUTE)
@@ -91,7 +111,6 @@ public sealed class HotkeyService : IDisposable
                         {
                             HandleVolumeKey(target, vk);
                         });
-                        // Swallow the key so Windows doesn't also change software volume
                         return (IntPtr)1;
                     }
                 }
@@ -122,7 +141,11 @@ public sealed class HotkeyService : IDisposable
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == NativeMethods.WM_HOTKEY)
+        if (msg == NativeMethods.WM_INPUT && _settings.InterceptBrightnessKeys)
+        {
+            HandleRawInput(lParam);
+        }
+        else if (msg == NativeMethods.WM_HOTKEY)
         {
             int id = wParam.ToInt32();
             var target = _monitorService.GetActiveTargetMonitor();
@@ -161,6 +184,104 @@ public sealed class HotkeyService : IDisposable
         return IntPtr.Zero;
     }
 
+    private void HandleRawInput(IntPtr hRawInput)
+    {
+        uint size = 0;
+        uint headerSize = (uint)Marshal.SizeOf<NativeMethods.RAWINPUTHEADER>();
+        if (NativeMethods.GetRawInputData(hRawInput, NativeMethods.RID_INPUT, IntPtr.Zero, ref size, headerSize) != 0 || size == 0)
+            return;
+
+        IntPtr buffer = Marshal.AllocHGlobal((int)size);
+        try
+        {
+            if (NativeMethods.GetRawInputData(hRawInput, NativeMethods.RID_INPUT, buffer, ref size, headerSize) != size)
+                return;
+
+            var rawHid = Marshal.PtrToStructure<NativeMethods.RAWINPUTHID>(buffer);
+            if (rawHid.header.dwType != NativeMethods.RIM_TYPEHID || rawHid.hid.dwCount == 0 || rawHid.hid.dwSizeHid == 0)
+                return;
+
+            IntPtr preparsed = GetOrLoadPreparsedData(rawHid.header.hDevice);
+            if (preparsed == IntPtr.Zero) return;
+
+            int hidHeaderOffset = Marshal.SizeOf<NativeMethods.RAWINPUTHID>();
+            var report = new byte[rawHid.hid.dwSizeHid];
+            var usages = new ushort[16];
+
+            for (int i = 0; i < rawHid.hid.dwCount; i++)
+            {
+                Marshal.Copy(buffer + hidHeaderOffset + i * (int)rawHid.hid.dwSizeHid, report, 0, (int)rawHid.hid.dwSizeHid);
+
+                uint usageCount = (uint)usages.Length;
+                int status = NativeMethods.HidP_GetUsages(
+                    NativeMethods.HIDP_INPUT,
+                    NativeMethods.HID_USAGE_PAGE_CONSUMER,
+                    0,
+                    usages,
+                    ref usageCount,
+                    preparsed,
+                    report,
+                    rawHid.hid.dwSizeHid);
+
+                if (status != NativeMethods.HIDP_STATUS_SUCCESS || usageCount == 0)
+                    continue;
+
+                for (int u = 0; u < usageCount; u++)
+                {
+                    ushort usage = usages[u];
+                    if (usage is NativeMethods.HID_USAGE_BRIGHTNESS_UP or NativeMethods.HID_USAGE_BRIGHTNESS_DOWN)
+                    {
+                        long now = Environment.TickCount64;
+                        if (now - _lastHidBrightnessTicks < 35) return;
+                        _lastHidBrightnessTicks = now;
+
+                        int delta = usage == NativeMethods.HID_USAGE_BRIGHTNESS_UP
+                            ? _settings.StepSize
+                            : -_settings.StepSize;
+
+                        var target = _monitorService.GetActiveTargetMonitor();
+                        // Skip internal WMI panel so Windows doesn't double-adjust it
+                        if (target != null && !target.IsInternal)
+                        {
+                            _monitorService.SetBrightness(target, target.UnifiedBrightness + delta, _settings.SyncBrightnessAcrossMonitors);
+                            OsdTriggered?.Invoke(new OsdNotification(target, OsdKind.Brightness, target.UnifiedBrightness));
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    private IntPtr GetOrLoadPreparsedData(IntPtr hDevice)
+    {
+        if (_preparsedCache.TryGetValue(hDevice, out IntPtr cached))
+            return cached;
+
+        uint size = 0;
+        NativeMethods.GetRawInputDeviceInfo(hDevice, NativeMethods.RIDI_PREPARSEDDATA, IntPtr.Zero, ref size);
+        if (size == 0)
+        {
+            _preparsedCache[hDevice] = IntPtr.Zero;
+            return IntPtr.Zero;
+        }
+
+        IntPtr data = Marshal.AllocHGlobal((int)size);
+        if (NativeMethods.GetRawInputDeviceInfo(hDevice, NativeMethods.RIDI_PREPARSEDDATA, data, ref size) != size)
+        {
+            Marshal.FreeHGlobal(data);
+            _preparsedCache[hDevice] = IntPtr.Zero;
+            return IntPtr.Zero;
+        }
+
+        _preparsedCache[hDevice] = data;
+        return data;
+    }
+
     public void Dispose()
     {
         if (_hookId != IntPtr.Zero)
@@ -181,5 +302,12 @@ public sealed class HotkeyService : IDisposable
             _hwndSource.Dispose();
             _hwndSource = null;
         }
+
+        foreach (var ptr in _preparsedCache.Values)
+        {
+            if (ptr != IntPtr.Zero)
+                Marshal.FreeHGlobal(ptr);
+        }
+        _preparsedCache.Clear();
     }
 }

@@ -52,6 +52,7 @@ public partial class TrayFlyoutWindow : Window
     {
         _isInitializing = true;
         InterceptMediaCheck.IsChecked = _settings.InterceptMediaVolumeKeys;
+        InterceptBrightnessCheck.IsChecked = _settings.InterceptBrightnessKeys;
         FixVolumeScaleCheck.IsChecked = _settings.FixVolumeScale100;
         SyncMonitorsCheck.IsChecked = _settings.SyncBrightnessAcrossMonitors;
         ShowOsdCheck.IsChecked = _settings.ShowOsd;
@@ -65,7 +66,8 @@ public partial class TrayFlyoutWindow : Window
 
     private void BrightnessSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (sender is Slider { Tag: MonitorItem monitor } && IsLoaded)
+        if (!IsVisible || !IsLoaded) return;
+        if (sender is Slider { Tag: MonitorItem monitor })
         {
             int targetVal = (int)Math.Round(e.NewValue);
             if (monitor.UnifiedBrightness != targetVal)
@@ -77,7 +79,8 @@ public partial class TrayFlyoutWindow : Window
 
     private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (sender is Slider { Tag: MonitorItem monitor } && IsLoaded)
+        if (!IsVisible || !IsLoaded) return;
+        if (sender is Slider { Tag: MonitorItem monitor })
         {
             int targetVal = (int)Math.Round(e.NewValue);
             if (monitor.Volume != targetVal)
@@ -89,7 +92,8 @@ public partial class TrayFlyoutWindow : Window
 
     private void ContrastSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (sender is Slider { Tag: MonitorItem monitor } && IsLoaded)
+        if (!IsVisible || !IsLoaded) return;
+        if (sender is Slider { Tag: MonitorItem monitor })
         {
             int targetVal = (int)Math.Round(e.NewValue);
             if (monitor.Contrast != targetVal)
@@ -101,7 +105,8 @@ public partial class TrayFlyoutWindow : Window
 
     private void WarmthSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (sender is Slider { Tag: MonitorItem monitor } && IsLoaded)
+        if (!IsVisible || !IsLoaded) return;
+        if (sender is Slider { Tag: MonitorItem monitor })
         {
             int targetVal = (int)Math.Round(e.NewValue);
             if (monitor.Warmth != targetVal)
@@ -124,6 +129,7 @@ public partial class TrayFlyoutWindow : Window
         if (_isInitializing) return;
         bool scaleChanged = _settings.FixVolumeScale100 != (FixVolumeScaleCheck.IsChecked == true);
         _settings.InterceptMediaVolumeKeys = InterceptMediaCheck.IsChecked == true;
+        _settings.InterceptBrightnessKeys = InterceptBrightnessCheck.IsChecked == true;
         _settings.FixVolumeScale100 = FixVolumeScaleCheck.IsChecked == true;
         _settings.SyncBrightnessAcrossMonitors = SyncMonitorsCheck.IsChecked == true;
         _settings.ShowOsd = ShowOsdCheck.IsChecked == true;
